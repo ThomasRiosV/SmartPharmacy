@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="es">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Predicción de Ventas - Boticas</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+
+<body class="bg-gray-50 text-gray-900">
+  <header class="border-b bg-white">
+    <div class="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
+      <h1 class="text-2xl font-semibold">📈 Predicción de Ventas</h1>
+      <div class="text-sm text-gray-500 flex items-center gap-2">
+        <a href="/inventory" class="text-sm px-3 py-2 rounded-lg border hover:bg-gray-50">Inventario</a>
+        <form method="POST" action="/logout">
+          <button class="text-sm px-3 py-2 rounded-lg border hover:bg-gray-50">
+            Salir ({{ user.name or user.email }})
+          </button>
+        </form>
+      </div>
+
+
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 py-6">
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <section class="lg:col-span-1">
+        <div class="bg-white rounded-2xl shadow p-6 space-y-5">
+          <h2 class="text-lg font-medium">Configuración</h2>
+          <div>
+            <label class="block text-sm font-medium mb-1">Categorías (ATC)</label>
+            <select id="categories" multiple
+              class="w-full rounded-xl border-gray-300 focus:ring-2 focus:ring-indigo-500 h-40"></select>
+            <p class="text-xs text-gray-500 mt-1">Tip: CTRL/CMD + clic para seleccionar varias.</p>
+          </div>
+          <div class="grid grid-cols-2 gap-4">
+            <div>
+              <label class="block text-sm font-medium mb-1">Días a predecir</label>
+              <input id="horizon" type="number" min="1" max="90" value="14"
+                class="w-full rounded-xl border-gray-300 focus:ring-2 focus:ring-indigo-500" />
+            </div>
+            <div>
+              <label class="block text-sm font-medium mb-1">Fecha de inicio</label>
+              <input id="start_date" type="date"
+                class="w-full rounded-xl border-gray-300 focus:ring-2 focus:ring-indigo-500" />
+            </div>
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1">Filas por página</label>
+            <input id="page_size" type="number" min="5" max="100" value="20"
+              class="w-full rounded-xl border-gray-300 focus:ring-2 focus:ring-indigo-500" />
+          </div>
+          <button id="btnPredict"
+            class="w-full py-3 rounded-xl bg-indigo-600 text-white font-medium hover:bg-indigo-700 transition">
+            Generar predicción
+          </button>
+          <p id="status" class="text-sm text-gray-500"></p>
+        </div>
+      </section>
+
+      <section class="lg:col-span-2">
+        <div class="bg-white rounded-2xl shadow p-6">
+          <div id="progressWrap" class="w-full h-2 bg-gray-100 rounded-full mb-4 hidden">
+            <div id="progressBar" class="h-2 bg-indigo-600 rounded-full" style="width:0%"></div>
+          </div>
+          <div class="flex items-center justify-between mb-4">
+            <h2 class="text-lg font-medium">Resultado</h2>
+            <button id="btnDownload" class="text-sm px-3 py-2 rounded-lg border hover:bg-gray-50" disabled>Descargar
+              CSV</button>
+          </div>
+          <div class="mb-6 h-96">
+            <canvas id="chart"></canvas>
+          </div>
+          <div class="overflow-x-auto max-h-96 overflow-y-auto">
+            <div id="pager" class="mb-2 flex items-center gap-2"></div>
+            <table class="min-w-full text-sm" id="table">
+              <thead>
+                <tr class="text-left text-gray-600"></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div id="stockSummary" class="mb-4 hidden">
+            <h3 class="font-medium mb-2">Inventario vs Predicción (horizonte seleccionado)</h3>
+            <div id="stockCards" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"></div>
+          </div>
+        </div>
+
+
+      </section>
+    </div>
+    <p class="mt-6 text-xs text-gray-500">2025</p>
+  </main>
+
+  <script>
+    // Formato corto en español, p.ej. "vie, 24 oct" o largo "viernes, 24 de octubre"
+    function fmtEs(dateStr, modo = 'corto') {
+      const d = new Date(dateStr);
+      if (modo === 'largo') {
+        return new Intl.DateTimeFormat('es-ES', { weekday: 'long', day: '2-digit', month: 'long' }).format(d);
+      }
+      return new Intl.DateTimeFormat('es-ES', { weekday: 'short', day: '2-digit', month: 'short' }).format(d);
+    }
+  </script>
+
+
+  <script>
+    let chart;
+    let predicting = false;
+
+    async function loadCategories() {
+      const res = await fetch('/api/categories');
+      const cats = await res.json();
+      const sel = document.getElementById('categories');
+      sel.innerHTML = '';
+      cats.forEach(c => {
+        const opt = document.createElement('option');
+        opt.value = c;
+        opt.textContent = c;
+        sel.appendChild(opt);
+      });
+    }
+
+    function renderChartMulti(seriesList) {
+      const ctx = document.getElementById('chart').getContext('2d');
+      const labels = seriesList[0]?.rows.map(r => fmtEs(r.date, 'corto')) || []; // 🔽 español
+      const datasets = seriesList.map(s => ({
+        label: s.category,
+        data: s.rows.map(r => r.prediction),
+        fill: false
+      }));
+      if (chart) chart.destroy();
+      chart = new Chart(ctx, {
+        type: 'line',
+        data: { labels, datasets },
+        options: { responsive: true, maintainAspectRatio: false, animation: false }
+      });
+    }
+
+
+    function mergeByDate(seriesList) {
+      const map = {};
+      const cats = seriesList.map(s => s.category);
+      seriesList.forEach(s => {
+        s.rows.forEach(r => {
+          const keyISO = r.date;                     // ISO real para ordenar
+          const key = keyISO.slice(0, 10);            // YYYY-MM-DD para agrupar
+          if (!map[key]) map[key] = { iso: keyISO, display: fmtEs(keyISO, 'largo') }; // 🔽 español largo
+          map[key][s.category] = Number(r.prediction);
+        });
+      });
+      // Ordena por fecha real
+      const rows = Object.values(map).sort((a, b) => new Date(a.iso) - new Date(b.iso));
+      return { rows, cats };
+    }
+
+    function renderTablePaged(merged, page = 1, pageSize = 20) {
+      const tbody = document.querySelector('#table tbody');
+      const thead = document.querySelector('#table thead tr');
+      thead.innerHTML = '<th class="py-2">Fecha</th>' + merged.cats.map(c => `<th class="py-2">${c}</th>`).join('');
+      const start = (page - 1) * pageSize;
+      const end = start + pageSize;
+      const slice = merged.rows.slice(start, end);
+      tbody.innerHTML = '';
+      slice.forEach(row => {
+        const tds = [`<td class="py-1">${row.display.charAt(0).toUpperCase() + row.display.slice(1)}</td>`] // 🔽 español capitalizado
+          .concat(merged.cats.map(c => `<td class="py-1 font-medium">${Number(row[c]).toFixed(0)}</td>`));
+        const tr = document.createElement('tr');
+        tr.innerHTML = tds.join('');
+        tbody.appendChild(tr);
+      });
+      const totalPages = Math.max(1, Math.ceil(merged.rows.length / pageSize));
+      const pager = document.getElementById('pager');
+      pager.innerHTML = '';
+      const prev = document.createElement('button');
+      prev.textContent = '← Anterior';
+      prev.className = 'px-3 py-1 rounded-lg border text-sm disabled:opacity-50';
+      prev.disabled = page <= 1;
+      prev.onclick = () => updatePage(page - 1);
+      const next = document.createElement('button');
+      next.textContent = 'Siguiente →';
+      next.className = 'px-3 py-1 rounded-lg border text-sm disabled:opacity-50';
+      next.disabled = page >= totalPages;
+      next.onclick = () => updatePage(page + 1);
+      const info = document.createElement('span');
+      info.className = 'text-sm text-gray-500';
+      info.textContent = `Página ${page} de ${totalPages}`;
+      pager.appendChild(prev);
+      pager.appendChild(document.createTextNode(' '));
+      pager.appendChild(info);
+      pager.appendChild(document.createTextNode(' '));
+      pager.appendChild(next);
+      window.__TABLE_STATE__ = { merged, page, pageSize };
+    }
+
+    function updatePage(p) {
+      const st = window.__TABLE_STATE__ || {};
+      renderTablePaged(st.merged, p, st.pageSize || 20);
+    }
+
+    async function predict() {
+      if (predicting) return;
+      predicting = true;
+      const status = document.getElementById('status');
+      const barWrap = document.getElementById('progressWrap');
+      const bar = document.getElementById('progressBar');
+      status.textContent = 'Preparando...';
+      barWrap.classList.remove('hidden');
+      bar.style.width = '20%';
+      const btn = document.getElementById('btnPredict');
+      const pageSize = Math.max(5, Math.min(100, parseInt(document.getElementById('page_size').value || '20', 10)));
+      btn.disabled = true;
+
+      try {
+        const sel = document.getElementById('categories');
+        const categories = Array.from(sel.selectedOptions).map(o => o.value);
+        if (categories.length === 0) throw new Error('Selecciona al menos una categoría');
+
+        const payload = {
+          categories,
+          horizon: parseInt(document.getElementById('horizon').value || '14', 10),
+          start_date: document.getElementById('start_date').value || null
+        };
+
+        bar.style.width = '40%';
+        const res = await fetch('/api/predict', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error('Error en la predicción');
+
+        bar.style.width = '70%';
+        const body = await res.json();
+
+        // ---- INVENTARIO vs PREDICCIÓN ----
+        const seriesList = body.mode === 'multi'
+          ? body.results
+          : [{
+            category: body.category,
+            rows: body.rows,
+            required: body.required,
+            stock: body.stock,
+            shortage: body.shortage,
+            surplus: body.surplus
+          }];
+
+        // Panel de stock
+        const wrap = document.getElementById('stockSummary');
+        const cards = document.getElementById('stockCards');
+        cards.innerHTML = '';
+        seriesList.forEach(s => {
+          const badge = s.shortage > 0
+            ? `<span class="text-red-700 bg-red-100 rounded-full px-2 py-0.5 text-xs">Faltan ${s.shortage}</span>`
+            : `<span class="text-green-700 bg-green-100 rounded-full px-2 py-0.5 text-xs">Sobra ${s.surplus}</span>`;
+          const div = document.createElement('div');
+          div.className = 'p-3 rounded-xl border';
+          div.innerHTML = `
+        <div class="flex items-center justify-between">
+          <div class="font-medium">${s.category}</div>
+          ${badge}
+        </div>
+        <div class="text-sm text-gray-600 mt-1">Requerido: <b>${(s.required ?? 0).toLocaleString('es-ES')}</b></div>
+        <div class="text-sm text-gray-600">Stock: <b>${(s.stock ?? 0).toLocaleString('es-ES')}</b></div>
+      `;
+          cards.appendChild(div);
+        });
+        wrap.classList.toggle('hidden', seriesList.length === 0);
+
+        // ---- ORDENAR FECHAS Y GRAFICAR ----
+        seriesList.forEach(s => s.rows.sort((a, b) => new Date(a.date) - new Date(b.date)));
+        renderChartMulti(seriesList);
+
+        // ---- TABLA COMBINADA + DESCARGA CSV ----
+        const merged = mergeByDate(seriesList);
+        renderTablePaged(merged, 1, pageSize);
+
+        const btnDl = document.getElementById('btnDownload');
+        btnDl.disabled = false;
+        btnDl.onclick = () => {
+          const rows = (window.__TABLE_STATE__ || {}).merged?.rows || [];
+          const header = ['Fecha'].concat(merged.cats);
+          const lines = [header.join(',')].concat(
+            rows.map(r => header.map(h => (h === 'Fecha' ? r.iso.slice(0, 10) : (r[h] ?? ''))).join(','))
+
+          );
+          const csv = lines.join('\n');
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+          a.download = 'predicciones.csv';
+          a.click();
+        };
+
+        // ---- FIN ----
+        bar.style.width = '100%';
+        status.textContent = 'Listo.';
+        setTimeout(() => { barWrap.classList.add('hidden'); bar.style.width = '0%'; }, 400);
+
+      } catch (e) {
+        status.textContent = 'Ocurrió un error: ' + e.message;
+        barWrap.classList.add('hidden'); bar.style.width = '0%';
+      } finally {
+        predicting = false;
+        btn.disabled = false;
+      }
+    }
+
+    document.getElementById('btnPredict').addEventListener('click', predict);
+    loadCategories();
+  </script>
+</body>
+
+</html>

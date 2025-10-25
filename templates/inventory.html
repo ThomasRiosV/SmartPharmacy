@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Inventario</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-50 text-gray-900">
+
+<header class="border-b bg-white">
+  <div class="max-w-5xl mx-auto px-4 py-4 flex items-center gap-4">
+    <a href="/" class="text-sm px-3 py-2 rounded-lg border hover:bg-gray-50">← Predicción</a>
+    <h1 class="text-xl font-semibold">Inventario</h1>
+    <form method="POST" action="/logout" class="ml-auto">
+      <button class="text-sm px-3 py-2 rounded-lg border hover:bg-gray-50">
+        Salir ({{ user.name or user.email }})
+      </button>
+    </form>
+  </div>
+</header>
+
+<main class="max-w-5xl mx-auto px-4 py-6 space-y-6">
+
+  <!-- EDITAR MANUAL -->
+  <div class="bg-white rounded-2xl shadow p-6">
+    <h2 class="text-lg font-medium mb-4">Editar manualmente</h2>
+
+    <!-- fallback seguro: method/post + action hacia /inventory/upload -->
+    <form id="manualForm" method="POST" action="/inventory/upload" class="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {% for c in categories %}
+      <div class="flex items-center gap-3">
+        <label class="w-20 text-sm font-medium">{{ c }}</label>
+        <input
+          type="number"
+          min="0"
+          inputmode="numeric"
+          name="stock[]"
+          value="{{ inventory.get(c, 0) }}"
+          class="flex-1 rounded-xl border-gray-300"
+          required
+        >
+        <input type="hidden" name="category[]" value="{{ c }}">
+      </div>
+      {% endfor %}
+      <div class="md:col-span-3">
+        <button type="submit" class="px-4 py-2 rounded-xl bg-indigo-600 text-white">Guardar</button>
+        <span id="manualStatus" class="text-sm text-gray-500 ml-2"></span>
+      </div>
+    </form>
+  </div>
+
+  <!-- TABLA DE STOCK -->
+  <div class="bg-white rounded-2xl shadow p-6">
+    <h2 class="text-lg font-medium mb-3">Inventario actual</h2>
+    <table class="min-w-full text-sm">
+      <thead>
+        <tr class="text-left text-gray-600">
+          <th class="py-2">Categoría</th>
+          <th class="py-2">Stock</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for c in categories %}
+        <tr>
+          <td class="py-1">{{ c }}</td>
+          <td class="py-1 font-medium">{{ inventory.get(c,0) }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+</main>
+
+<script>
+// 🔒 Evita romper si no existe el form de CSV
+const csvForm = document.getElementById('csvForm');
+if (csvForm) {
+  csvForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const status = document.getElementById('csvStatus');
+    if (status) status.textContent = 'Subiendo...';
+    const fd = new FormData(e.target);
+    const res = await fetch('/inventory/upload', { method: 'POST', body: fd });
+    const body = await res.json();
+    if (status) status.textContent = body.ok ? 'Guardado.' : (body.msg || 'Error');
+    if (body.ok) setTimeout(() => location.reload(), 400);
+  });
+}
+
+// ✅ Manejo por fetch del formulario manual (y prevenimos el GET por defecto)
+const manualForm = document.getElementById('manualForm');
+manualForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const status = document.getElementById('manualStatus');
+  if (status) status.textContent = 'Guardando...';
+  const fd = new FormData(manualForm);
+  try {
+    const res = await fetch('/inventory/upload', { method: 'POST', body: fd });
+    const body = await res.json();
+    if (status) status.textContent = body.ok ? 'Guardado.' : (body.msg || 'Error');
+    if (body.ok) setTimeout(() => location.reload(), 400);
+  } catch (err) {
+    if (status) status.textContent = 'Error de red';
+  }
+});
+</script>
+
+</body>
+</html>
